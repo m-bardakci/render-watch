@@ -1,0 +1,93 @@
+name: Render watch
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: render-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Check backend and database expiry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      BACKEND_URL: https://prj3-group05-backend.onrender.com/ping
+      # A free Render PostgreSQL expires 30 days after creation. Change this date after every renewal.
+      DB_EXPIRES: "2026-11-28"
+      # From this many days before DB_EXPIRES on, the run fails so that GitHub sends a mail.
+      WARN_DAYS: "7"
+
+    steps:
+      - name: Check /ping and database expiry
+        shell: bash
+        run: |
+          RETRY_DELAY="${RETRY_DELAY:-20}"
+          TODAY="${TODAY:-$(date -u +%F)}"
+          problems=()
+
+          # A free Render instance can need a minute to wake up, so retry before giving up.
+          code=000
+          secs=0
+          for attempt in 1 2 3; do
+            result="$(curl --silent --output /dev/null --max-time 120 \
+              --write-out '%{http_code} %{time_total}' "$BACKEND_URL" || true)"
+            code="${result%% *}"
+            secs="${result##* }"
+            code="${code:-000}"
+            secs="${secs:-0}"
+            if [[ "$code" == "200" ]]; then
+              break
+            fi
+            echo "Attempt ${attempt}: HTTP ${code} after ${secs} s"
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep "$RETRY_DELAY"
+            fi
+          done
+
+          if [[ "$code" == "200" ]]; then
+            ping_status="OK"
+          else
+            ping_status="DOWN"
+            problems+=("Backend did not answer /ping with HTTP 200 (last result: HTTP ${code}).")
+          fi
+
+          days_left="$(python3 -c 'import datetime, sys; print((datetime.date.fromisoformat(sys.argv[1]) - datetime.date.fromisoformat(sys.argv[2])).days)' "$DB_EXPIRES" "$TODAY")"
+          if (( days_left < 0 )); then
+            left_text="expired ${days_left#-} day(s) ago"
+          else
+            left_text="${days_left} day(s) left"
+          fi
+          if (( days_left < 0 )); then
+            db_status="EXPIRED"
+            problems+=("The free database expired on ${DB_EXPIRES} (${days_left#-} day(s) ago). Renew it, then update DB_EXPIRES.")
+          elif (( days_left <= WARN_DAYS )); then
+            db_status="EXPIRES SOON"
+            if (( days_left == 0 )); then when="today"; else when="in ${days_left} day(s)"; fi
+            problems+=("The free database expires ${when} (${DB_EXPIRES}). Renew it, then update DB_EXPIRES.")
+          else
+            db_status="OK"
+          fi
+
+          echo "Backend: ${ping_status} (HTTP ${code} in ${secs} s). Database: ${db_status} (${left_text})."
+          {
+            echo "### Render watch"
+            echo
+            echo "| Check | Status | Detail |"
+            echo "|---|---|---|"
+            echo "| Backend /ping | ${ping_status} | HTTP ${code} in ${secs} s |"
+            echo "| Free database | ${db_status} | expires ${DB_EXPIRES}, ${left_text} |"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+
+          for problem in "${problems[@]}"; do
+            echo "::error::${problem}"
+          done
+          if (( ${#problems[@]} > 0 )); then
+            exit 1
+          fi
