@@ -20,7 +20,7 @@ jobs:
     env:
       BACKEND_URL: https://prj3-group05-backend.onrender.com/ping
       # A free Render PostgreSQL expires 30 days after creation. Change this date after every renewal.
-      DB_EXPIRES: "2026-12-27"
+      DB_EXPIRES: "2027-01-09"
       # From this many days before DB_EXPIRES on, the run fails so that GitHub sends a mail.
       WARN_DAYS: "7"
 
